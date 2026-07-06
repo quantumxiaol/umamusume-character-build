@@ -79,6 +79,9 @@ def _find_text_files(audio_path: Path) -> Tuple[Optional[Path], Optional[Path]]:
     stem = audio_path.stem
     jp = audio_path.with_name(f"{stem}_jp.txt")
     zh = audio_path.with_name(f"{stem}_zh.txt")
+    bare = audio_path.with_name(f"{stem}.txt")
+    if not jp.exists() and bare.exists():
+        jp = bare
     return (jp if jp.exists() else None, zh if zh.exists() else None)
 
 
@@ -425,6 +428,8 @@ def _copy_prompt(prompt_path: Path, character_dir: Path) -> Path:
 
 
 def _copy_audio(selection: AudioSelection, character_dir: Path) -> Tuple[Path, Optional[Path], Optional[Path]]:
+    _cleanup_reference_assets(character_dir)
+
     audio_suffix = selection.audio_path.suffix.lower()
     audio_target = character_dir / f"reference{audio_suffix}"
     shutil.copy2(selection.audio_path, audio_target)
@@ -438,6 +443,9 @@ def _copy_audio(selection: AudioSelection, character_dir: Path) -> Tuple[Path, O
     if selection.text_zh:
         text_zh_target = character_dir / "reference_zh.txt"
         shutil.copy2(selection.text_zh, text_zh_target)
+    elif selection.text_jp:
+        text_zh_target = character_dir / "reference_zh.txt"
+        text_zh_target.write_text("", encoding="utf-8")
 
     return audio_target, text_jp_target, text_zh_target
 
@@ -624,7 +632,9 @@ def _resolve_name_info(prompt_en: str, en_to_zh: Dict[str, str], prompt_text: st
     normalized = _normalize_name(prompt_en)
     prompt_name_zh, prompt_name_en, prompt_name_jp = _extract_names_from_prompt(prompt_text)
     name_zh = en_to_zh.get(normalized) or prompt_name_zh or prompt_en
-    name_en = prompt_name_en or prompt_en
+    name_en = prompt_en
+    if prompt_name_en and _normalize_name(prompt_name_en) == normalized:
+        name_en = prompt_name_en
     return {
         "name_en": name_en,
         "name_zh": name_zh,

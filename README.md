@@ -12,7 +12,7 @@
 构建前请保证当前仓库根目录已有：
 
 - `result-prompts/`：来自 `umamusume-agent-prompt` 的角色提示词结果（如 `Admire_Vega.md`）
-- `result-voices/`：来自 `umamusume-voice-data` 的角色语音结果（如 `Admire Vega/*.mp3 + *_jp.txt + *_zh.txt`）
+- `result-voices/`：来自 `umamusume-voice-data` 的角色语音结果（如 `Admire Vega/*.mp3 + *_jp.txt + *_zh.txt`，或 `*.wav + 同名 .txt`）
 - `result-images/`：可选，角色图片结果（如 `Admire Vega/Jsf_103301.png + Zf_103301.png`）
 
 ## 输出目录
@@ -78,6 +78,7 @@ uv run python main.py -c "Admire Vega" --dry-run --workers 4 --verbose
 - 候选音频会先做全局质量分析，再按**每个角色**的候选分布自适应阈值（避免低沉声线被全局阈值误伤）。
 - 构建以 `result-prompts/` 为主：只要 prompt 存在，就会构建角色目录。
 - 如果 `result-voices/` 中缺少该角色音频（或音频全不合格），也会继续构建，并在 `voice_config` 写入 `"no_voice": "true"`。
+- 语音文本优先读取 `音频名_jp.txt` / `音频名_zh.txt`；若只有 `音频名.txt`，会按日语参考文本写入 `reference_jp.txt`，并生成空的 `reference_zh.txt`。
 - 角色名优先通过 `result-prompts/*.md` 与 `result-voices/<角色英文名>/` 自动匹配。
 - 若存在 `umamusume_characters.json`，会用于英文名到中文名映射；没有时会从 prompt 标题自动提取中文名。
 - 可通过 `--include-images` 打包 `result-images/<角色英文名>/` 下的 `Jsf_*` 与 `Zf_*` 图片到角色目录，文件名会重命名为 `JSF_<角色英文名连字符>.png` / `ZF_<角色英文名连字符>.png`（保留原始图片扩展名）。
