@@ -32,6 +32,13 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--image-dir", default="result-images", help="Image directory path")
     parser.add_argument("--characters-dir", default="characters", help="Character output directory path")
     parser.add_argument("--character-map-path", default="umamusume_characters.json", help="Character map json path")
+    parser.add_argument(
+        "--name-overrides",
+        "--character-name-overrides-path",
+        dest="character_name_overrides_path",
+        default="character_name_overrides.json",
+        help="Optional cn-to-en character name overrides json path",
+    )
     parser.add_argument("--workers", type=int, default=1, help="Worker count for audio analysis")
     parser.add_argument("--max-candidates", type=int, default=None, help="Max audio candidates per character")
     parser.add_argument("--include-images", action="store_true", help="Package Jsf/Zf character images during build")
@@ -53,6 +60,7 @@ def _run_build(args: argparse.Namespace) -> List[str]:
         image_dir=args.image_dir,
         characters_dir=args.characters_dir,
         character_map_path=args.character_map_path,
+        character_name_overrides_path=args.character_name_overrides_path,
     )
     target_characters: Optional[List[str]] = args.characters if args.characters else None
     if args.images_only:

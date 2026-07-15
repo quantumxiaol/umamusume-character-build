@@ -14,6 +14,8 @@
 - `result-prompts/`：来自 `umamusume-agent-prompt` 的角色提示词结果（如 `Admire_Vega.md`）
 - `result-voices/`：来自 `umamusume-voice-data` 的角色语音结果（如 `Admire Vega/*.mp3 + *_jp.txt + *_zh.txt`，或 `*.wav + 同名 .txt`）
 - `result-images/`：可选，角色图片结果（如 `Admire Vega/Jsf_103301.png + Zf_103301.png`）
+- `umamusume_characters.json`：角色索引，同时支持旧版“中文名 -> 英文名”字典与 schema-v2 `characters[]` 格式
+- `character_name_overrides.json`：可选的“中文名 -> 英文名”人工覆盖，优先级高于角色索引
 
 ## 输出目录
 
@@ -27,6 +29,8 @@ characters/<character_slug>/
 ├── reference_jp.txt
 ├── reference_zh.txt
 ├── JSF_<character-name>.png
+├── JSF_2_<character-name>.png
+├── JSF_3_<character-name>.png
 └── ZF_<character-name>.png
 ```
 
@@ -80,8 +84,9 @@ uv run python main.py -c "Admire Vega" --dry-run --workers 4 --verbose
 - 如果 `result-voices/` 中缺少该角色音频（或音频全不合格），也会继续构建，并在 `voice_config` 写入 `"no_voice": "true"`。
 - 语音文本优先读取 `音频名_jp.txt` / `音频名_zh.txt`；若只有 `音频名.txt`，会按日语参考文本写入 `reference_jp.txt`，并生成空的 `reference_zh.txt`。
 - 角色名优先通过 `result-prompts/*.md` 与 `result-voices/<角色英文名>/` 自动匹配。
-- 若存在 `umamusume_characters.json`，会用于英文名到中文名映射；没有时会从 prompt 标题自动提取中文名。
-- 可通过 `--include-images` 打包 `result-images/<角色英文名>/` 下的 `Jsf_*` 与 `Zf_*` 图片到角色目录，文件名会重命名为 `JSF_<角色英文名连字符>.png` / `ZF_<角色英文名连字符>.png`（保留原始图片扩展名）。
+- `umamusume_characters.json` 只用于角色名与元数据映射，不决定构建角色列表；角色列表来自 `result-prompts/`。新版 schema-v2 会读取 `characters[].name_cn/name_en/name_ja/wiki_title`，旧版扁平字典仍然兼容。可用 `--character-map-path` 指定其他索引文件。
+- 若存在 `character_name_overrides.json`，其“中文名 -> 英文名”记录会覆盖索引中同一英文名的中文名；可用 `--name-overrides` 指定其他文件。英文名匹配会忽略空格、点号与撇号，例如 `Curren Bouquetdor` 可匹配索引中的 `Curren Bouquetd'or`，但输出目录仍保留 prompt 的稳定英文名。
+- 可通过 `--include-images` 打包 `result-images/<角色英文名>/` 下的 `Jsf_*` 与 `Zf_*` 图片到角色目录（保留原始图片扩展名）。`Jsf_*01` 会命名为 `JSF_<角色英文名连字符>.png`，`Jsf_*02` / `Jsf_*03` 依次命名为 `JSF_2_<角色英文名连字符>.png` / `JSF_3_<角色英文名连字符>.png`；`Zf_*` 仍命名为 `ZF_<角色英文名连字符>.png`。
 - 可通过 `--images-only` 给 `characters/` 中已构建的角色补充图片，不会重建 prompt 或重新筛选音频。
 
 ## Torch 阈值校准

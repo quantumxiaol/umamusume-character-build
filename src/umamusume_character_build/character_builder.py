@@ -40,6 +40,14 @@ class AudioSelection:
     text_score: float
 
 
+@dataclass(frozen=True)
+class CharacterNameRecord:
+    name_zh: str
+    name_en: str
+    name_jp: Optional[str] = None
+    wiki_title: Optional[str] = None
+
+
 def _normalize_name(value: str) -> str:
     cleaned = value.strip().replace("_", " ").replace("\u3000", " ")
     cleaned = " ".join(cleaned.split())
@@ -59,12 +67,71 @@ def _hyphenated_filename_name(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "-", cleaned).strip("-") or "unknown"
 
 
-def _load_character_map(path: Path) -> Dict[str, str]:
+def _character_lookup_key(value: str) -> str:
+    return re.sub(r"[^0-9a-z\u3040-\u30ff\u3400-\u9fff]+", "", value.casefold())
+
+
+def _load_character_map(
+    path: Path,
+    overrides_path: Optional[Path] = None,
+) -> Dict[str, CharacterNameRecord]:
+    records: Dict[str, CharacterNameRecord] = {}
+
     if not path.exists():
-        return {}
-    with path.open("r", encoding="utf-8") as handle:
-        data = json.load(handle)
-    return { _normalize_name(en): zh for zh, en in data.items() if isinstance(zh, str) and isinstance(en, str) }
+        logger.warning("Character map not found: %s", path)
+    else:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+
+        raw_records: List[Dict[str, object]]
+        if isinstance(data, dict) and isinstance(data.get("characters"), list):
+            raw_records = [item for item in data["characters"] if isinstance(item, dict)]
+        elif isinstance(data, dict):
+            raw_records = [
+                {"name_cn": name_zh, "name_en": name_en}
+                for name_zh, name_en in data.items()
+                if isinstance(name_zh, str) and isinstance(name_en, str)
+            ]
+        else:
+            raise ValueError("character map must be a cn-to-en mapping or a schema-v2 index")
+
+        for item in raw_records:
+            name_zh = str(item.get("name_cn") or item.get("name_zh") or "").strip()
+            name_en = str(item.get("name_en") or "").strip()
+            if not name_zh or not name_en:
+                continue
+            name_jp = str(item.get("name_ja") or item.get("name_jp") or "").strip() or None
+            wiki_title = str(item.get("wiki_title") or "").strip() or None
+            records[_character_lookup_key(name_en)] = CharacterNameRecord(
+                name_zh=name_zh,
+                name_en=name_en,
+                name_jp=name_jp,
+                wiki_title=wiki_title,
+            )
+
+    if overrides_path and overrides_path.exists():
+        with overrides_path.open("r", encoding="utf-8") as handle:
+            overrides = json.load(handle)
+        if not isinstance(overrides, dict):
+            raise ValueError("character name overrides must be an object mapping cn to en")
+
+        for name_zh, name_en in overrides.items():
+            if not isinstance(name_zh, str) or not isinstance(name_en, str):
+                continue
+            name_zh = name_zh.strip()
+            name_en = name_en.strip()
+            if not name_zh or not name_en:
+                continue
+            key = _character_lookup_key(name_en)
+            existing = records.get(key)
+            records[key] = CharacterNameRecord(
+                name_zh=name_zh,
+                name_en=name_en,
+                name_jp=existing.name_jp if existing else None,
+                wiki_title=existing.wiki_title if existing else None,
+            )
+
+    return records
 
 
 def _iter_audio_files(voice_dir: Path) -> List[Path]:
@@ -556,6 +623,65 @@ def _select_character_image(source_dir: Path, prefix: str) -> Optional[Path]:
     return sorted(candidates, key=lambda path: (path.stat().st_size, path.name), reverse=True)[0]
 
 
+def _select_character_image_variants(source_dir: Path, prefix: str) -> List[Tuple[int, Path]]:
+    allowed_suffixes = {".png", ".jpg", ".jpeg", ".webp"}
+    prefix_lower = prefix.lower()
+    candidates = [
+        path
+        for path in source_dir.iterdir()
+        if path.is_file()
+        and path.suffix.lower() in allowed_suffixes
+        and path.name.lower().startswith(f"{prefix_lower}_")
+    ]
+
+    selected: Dict[int, Path] = {}
+    unnumbered: List[Path] = []
+    for path in candidates:
+        # Upstream names end in a two-digit costume/image variant, for example
+        # Jsf_103301.png -> 01 and Jsf_103302.png -> 02.
+        match = re.search(r"(\d{2})$", path.stem)
+        variant = int(match.group(1)) if match else 0
+        if variant <= 0:
+            unnumbered.append(path)
+            continue
+
+        current = selected.get(variant)
+        if current is None or (path.stat().st_size, path.name) > (current.stat().st_size, current.name):
+            selected[variant] = path
+
+    # Keep accepting non-standard Jsf_* names. They fill the first unused slots
+    # without displacing explicit 01/02/03 variants.
+    for path in sorted(unnumbered, key=lambda item: (item.stat().st_size, item.name), reverse=True):
+        variant = 1
+        while variant in selected:
+            variant += 1
+        selected[variant] = path
+
+    return sorted(selected.items())
+
+
+def _cleanup_packaged_images(
+    character_dir: Path,
+    target_prefix: str,
+    filename_name: str,
+    dry_run: bool = False,
+) -> None:
+    if not character_dir.exists():
+        return
+
+    generated_name = re.compile(
+        rf"{re.escape(target_prefix)}(?:_\d+)?_{re.escape(filename_name)}\.(?:png|jpe?g|webp)",
+        re.IGNORECASE,
+    )
+    for path in character_dir.iterdir():
+        if not path.is_file() or not generated_name.fullmatch(path.name):
+            continue
+        if dry_run:
+            logger.info('Would remove old packaged image "%s"', path)
+        else:
+            path.unlink()
+
+
 def package_character_images(
     name_en: str,
     character_dir: Path,
@@ -569,25 +695,35 @@ def package_character_images(
 
     filename_name = _hyphenated_filename_name(name_en)
     copied: List[Path] = []
-    for source_prefix, target_prefix in (("Jsf", "JSF"), ("Zf", "ZF")):
-        source = _select_character_image(source_dir, source_prefix)
-        if not source:
-            logger.warning(
-                "Skip %s image for %s: no %s_* file in %s",
-                target_prefix,
-                name_en,
-                source_prefix,
-                source_dir,
-            )
-            continue
 
-        target = character_dir / f"{target_prefix}_{filename_name}{source.suffix.lower()}"
+    jsf_variants = _select_character_image_variants(source_dir, "Jsf")
+    if not jsf_variants:
+        logger.warning("Skip JSF image for %s: no Jsf_* file in %s", name_en, source_dir)
+    else:
+        _cleanup_packaged_images(character_dir, "JSF", filename_name, dry_run=dry_run)
+        for variant, source in jsf_variants:
+            variant_suffix = "" if variant == 1 else f"_{variant}"
+            target = character_dir / f"JSF{variant_suffix}_{filename_name}{source.suffix.lower()}"
+            if dry_run:
+                logger.info('Would copy "%s" -> "%s"', source, target)
+            else:
+                character_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                logger.info('Copied "%s" -> "%s"', source, target)
+            copied.append(target)
+
+    zf_source = _select_character_image(source_dir, "Zf")
+    if not zf_source:
+        logger.warning("Skip ZF image for %s: no Zf_* file in %s", name_en, source_dir)
+    else:
+        _cleanup_packaged_images(character_dir, "ZF", filename_name, dry_run=dry_run)
+        target = character_dir / f"ZF_{filename_name}{zf_source.suffix.lower()}"
         if dry_run:
-            logger.info('Would copy "%s" -> "%s"', source, target)
+            logger.info('Would copy "%s" -> "%s"', zf_source, target)
         else:
             character_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-            logger.info('Copied "%s" -> "%s"', source, target)
+            shutil.copy2(zf_source, target)
+            logger.info('Copied "%s" -> "%s"', zf_source, target)
         copied.append(target)
     return copied
 
@@ -628,18 +764,25 @@ def _extract_names_from_prompt(prompt_text: str) -> Tuple[Optional[str], Optiona
     return None, None, None
 
 
-def _resolve_name_info(prompt_en: str, en_to_zh: Dict[str, str], prompt_text: str) -> Dict[str, str]:
+def _resolve_name_info(
+    prompt_en: str,
+    character_names: Dict[str, CharacterNameRecord],
+    prompt_text: str,
+) -> Dict[str, str]:
     normalized = _normalize_name(prompt_en)
     prompt_name_zh, prompt_name_en, prompt_name_jp = _extract_names_from_prompt(prompt_text)
-    name_zh = en_to_zh.get(normalized) or prompt_name_zh or prompt_en
+    name_record = character_names.get(_character_lookup_key(prompt_en))
+    name_zh = (name_record.name_zh if name_record else None) or prompt_name_zh or prompt_en
     name_en = prompt_en
     if prompt_name_en and _normalize_name(prompt_name_en) == normalized:
         name_en = prompt_name_en
+    name_jp = (name_record.name_jp if name_record else None) or prompt_name_jp or name_en
+    wiki_title = (name_record.wiki_title if name_record else None) or name_zh
     return {
         "name_en": name_en,
         "name_zh": name_zh,
-        "name_jp": prompt_name_jp or name_en,
-        "source_wiki": f"https://wiki.biligame.com/umamusume/{name_zh}",
+        "name_jp": name_jp,
+        "source_wiki": f"https://wiki.biligame.com/umamusume/{wiki_title}",
     }
 
 
@@ -654,6 +797,7 @@ def build_characters(
     target_characters: Optional[Iterable[str]] = None,
     max_candidates: Optional[int] = None,
     include_images: bool = False,
+    character_name_overrides_path: Optional[Path] = None,
 ) -> List[str]:
     prompt_files = sorted([p for p in prompt_dir.iterdir() if p.is_file() and p.suffix.lower() in {".md", ".txt"}])
     if voice_dir.exists():
@@ -666,7 +810,7 @@ def build_characters(
         voice_dirs = {}
 
     image_dirs = _iter_image_dirs(image_dir) if include_images else {}
-    en_to_zh = _load_character_map(character_map_path)
+    character_names = _load_character_map(character_map_path, character_name_overrides_path)
     target_set: Optional[Set[str]] = None
     if target_characters:
         target_set = {_normalize_name(name) for name in target_characters if name and name.strip()}
@@ -696,7 +840,7 @@ def build_characters(
                 no_voice = True
                 logger.warning("Build %s without voice: no valid audio after filtering in %s", prompt_en, voice_path)
 
-        name_info = _resolve_name_info(prompt_en, en_to_zh, prompt_text)
+        name_info = _resolve_name_info(prompt_en, character_names, prompt_text)
         character_slug = _slugify(name_info["name_en"])
         character_dir = output_dir / character_slug
 
@@ -786,12 +930,16 @@ class CharacterBuilder:
         image_dir: str = "result-images",
         characters_dir: str = "characters",
         character_map_path: str = "umamusume_characters.json",
+        character_name_overrides_path: Optional[str] = "character_name_overrides.json",
     ) -> None:
         self.prompt_dir = Path(prompt_dir)
         self.voice_dir = Path(voice_dir)
         self.image_dir = Path(image_dir)
         self.characters_dir = Path(characters_dir)
         self.character_map_path = Path(character_map_path)
+        self.character_name_overrides_path = (
+            Path(character_name_overrides_path) if character_name_overrides_path else None
+        )
 
     def build_all(
         self,
@@ -812,6 +960,7 @@ class CharacterBuilder:
             target_characters=target_characters,
             max_candidates=max_candidates,
             include_images=include_images,
+            character_name_overrides_path=self.character_name_overrides_path,
         )
 
     def package_images(
