@@ -2,6 +2,8 @@
 
 用于把上游项目产出的 `prompt`、`voice` 与可选 `image` 数据，构建成 `umamusume-agent` 可直接消费的角色卡目录（`characters/<character_slug>/`）。
 
+这里的“角色卡目录”是本项目的消费契约。目前 `--include-images` 只打包普通角色立绘，未实现 SillyTavern 所需的嵌入角色数据的 PNG 角色卡导出。
+
 ## 前置数据来源
 
 本项目**不负责抓取原始数据**，依赖以下两个上游项目先产出结果文件：
@@ -25,9 +27,11 @@
 characters/<character_slug>/
 ├── config.json
 ├── prompt.md
-├── reference.mp3
+├── reference.wav
 ├── reference_jp.txt
 ├── reference_zh.txt
+├── audio_selection.json
+├── audio_top5.csv
 ├── JSF_<character-name>.png
 ├── JSF_2_<character-name>.png
 ├── JSF_3_<character-name>.png
@@ -39,6 +43,10 @@ characters/<character_slug>/
 ```bash
 uv sync
 ```
+
+默认使用 `third_party/RoleTone` 的 WavLM-SV 评分核心，不启动 HTTP 服务。主项目只增加 `transformers` 依赖，不需要安装 RoleTone 的 FastAPI 服务依赖，也不需要 S2 Pro、ASR 或情绪识别模型。
+
+自动读取 `third_party/RoleTone/modelsweights/huggingface/hub/models--microsoft--wavlm-base-plus-sv/` 的本地快照。也可用 `--speaker-model-path /path/to/snapshot` 指定包含 `config.json`、`preprocessor_config.json`、权重文件的目录。构建不会联网下载模型；缺失或加载失败会明确回退到规则排序，并记录原因。
 
 ## 使用方式
 
@@ -75,29 +83,67 @@ uv run python main.py -c "Admire Vega" --dry-run --workers 4 --verbose
 
 ## 说明
 
-- 音频筛选目标是给 Index TTS / Qwen3-TTS 等做音色克隆的单条高质量参考音频，默认要求总时长和有效语音时长都在 6-30 秒内，并过滤静音过多或中间空白过长的音频。
-- 语音时长和停顿优先使用 Silero VAD 估计；不可用时回退到幅度切分。排序会额外惩罚感叹、笑声、唱腔符号、长音拖音、结巴和过快/过慢语速，优先选择普通说话风格。
-- 可通过 `.env` 指定音频分析设备：`device=cpu` / `device=mps` / `device=cuda`（不可用时自动回退 CPU）。
-- 当 `device` 为 `mps/cuda` 时，音频分析会启用 Torch 路径，并使用校准后的 Torch 音高阈值。
-- 候选音频会先做全局质量分析，再按**每个角色**的候选分布自适应阈值（避免低沉声线被全局阈值误伤）。
+- 音频目标是“角色平常说话方式下，清晰、完整、稳定”的单条音色克隆参考。`config.json` 的字段名、层级、类型和模型默认值保持旧契约，默认仍写入 `voice_config.model="IndexTTS2"`；需要时可显式加 `--tts-model FishSpeech`。该参数仅设置输出契约的模型名，不会调用 TTS 服务，也不会影响筛选算法。`no_voice` 仍为字符串 `"true"` / `"false"`。
+- 筛选报告独立写入 `audio_selection.json`，不向 `config.json` 塞入评分字段。新的参考音频统一导出为 `reference.wav`，消费端应使用 `voice_config.ref_audio_path` 指向的实际文件，而不写死 `reference.mp3`。
+- `clone-reference-v3` 优先去除首尾多余静音后 **8–15 秒**的完整对白，有效语音至少 **6 秒**。另保留 **6–18 秒**候选作为时长兜底；只有短于 8 秒的片段才将有效语音下限放宽至 4.5 秒。非语音比例仍不超过 **35%**，最长内部非语音间隔不超过 **1.2 秒**。
+- 先用文件头排除不足 6 秒的音频，再检查解码、非有限采样值、近乎静音和明显削波。只有通过基础门槛的音频才运行音高分析。`--max-candidates` 限制进入规则分析的文件数，优先 8–15 秒且接近 12 秒的文件；一般无需设置。`--speaker-candidates` 则只限制后面的 RoleTone 计算，默认 30。
+- Silero VAD 使用整数采样点边界，避免秒数舍入；失败会明确警告并在报告中标记幅度切分回退。幅度切分不能验证人声，低置信度候选会扣分。
+- 规则分析统一使用 CPU Silero + pYIN，分析音频先重采样到 16 kHz。`--workers` 并行处理独立文件。RoleTone 在主进程只加载一个模型，默认 CPU；可用 `--speaker-device mps` / `cuda` 调整，缓存按设备区分。
+- 不再用频谱质心、所谓“鼻音比例”、绝对音高起伏淘汰自然声线。音高仅在 VAD 语音区间内的可靠发声帧上统计，过大的相对音高变化（半音）和音量变化仅小幅扣分。普通日语长音（如 `トレーナー`）、`あの景色`、纯假名句子及正常长度的完整台词不再误罚。
+- 信任上游日语文本，不运行 ASR。标点仅小幅扣分；明确写出的笑声/短促叫声/哈欠、重复句子等列入需复核的表演组。这些是规则线索，不能证明实际情绪，也不会把所有活泼语气都当成缺陷。未接入 LLM 文本语义标注。
+- 音频哈希相同或去标点后的日语台词相同，只保留规则排名更高的一条参与投票和 Top 5；其他记录保留 `duplicate_of`。这会合并同一句的不同演绎，适用于当前普通对白单参考的目标，不用于情绪参考库。
+- 从去重后的合格音频计算角色内半音跨度、音量跨度的中位数/MAD，只对明显离群值小幅扣分，不奖励平淡声线。这个统计方式借鉴 `voice-clone-analysis/audio/character_stats.py`。
+- 规则取前 30 条后，每条只提取一次 WavLM-SV x-vector，再计算两两余弦矩阵。代表性是与低表演风险候选的余弦中位数，排除自身；至少需要 3 条低风险候选。最终按 **表演风险组 → 时长组 → 声线代表性 → 规则分 → 路径** 排序。仅短名单内进行声线重排，其余候选保留规则顺序排在后面。相似度不是角色识别概率，也不使用 RoleTone 的固定 match 阈值。
+- 特征与向量缓存在 `.cache/audio-selection/`，按音频内容、裁剪边界、算法/模型/依赖版本等区分；文字规则每次重新计算。报告包含缓存命中数、实际使用的排序方式及回退原因。`--audio-ranking rules` 可关闭 RoleTone。
+- 输出保留原采样率与声道，使用 WAV PCM 24-bit，避免再次有损编码。只在能量检测的首尾边界外保留 150 ms 余量后裁剪，不截取中间句子、不拼接、不变速、不降噪或归一化；参考文本保持原样。报告记录源文件 SHA-256、裁剪采样点、指标、评分分项、告警、拒绝原因和排名。
 - 构建以 `result-prompts/` 为主：只要 prompt 存在，就会构建角色目录。
-- 如果 `result-voices/` 中缺少该角色音频（或音频全不合格），也会继续构建，并在 `voice_config` 写入 `"no_voice": "true"`。
-- 语音文本优先读取 `音频名_jp.txt` / `音频名_zh.txt`；若只有 `音频名.txt`，会按日语参考文本写入 `reference_jp.txt`，并生成空的 `reference_zh.txt`。
+- 如果 `result-voices/` 中缺少该角色音频（或音频全不合格），也会继续构建，并在 `voice_config` 写入 `"no_voice": "true"`。分析失败不会重新变成合格，也不会从不合格音频里强行挑一条。
+- 日语文本按 `_jp.txt`、`_ja.txt`、同名 `.txt` 依次查找，中文翻译单独读取 `_zh.txt`。缺失、空白或无法读取的日语文本会使候选不合格；不会拿中文翻译充当日语参考文本。输入支持递归目录中的 WAV/MP3/FLAC/OGG/M4A（由本机解码器支持情况决定）。
 - 角色名优先通过 `result-prompts/*.md` 与 `result-voices/<角色英文名>/` 自动匹配。
 - `umamusume_characters.json` 只用于角色名与元数据映射，不决定构建角色列表；角色列表来自 `result-prompts/`。新版 schema-v2 会读取 `characters[].name_cn/name_en/name_ja/wiki_title`，旧版扁平字典仍然兼容。可用 `--character-map-path` 指定其他索引文件。
 - 若存在 `character_name_overrides.json`，其“中文名 -> 英文名”记录会覆盖索引中同一英文名的中文名；可用 `--name-overrides` 指定其他文件。英文名匹配会忽略空格、点号与撇号，例如 `Curren Bouquetdor` 可匹配索引中的 `Curren Bouquetd'or`，但输出目录仍保留 prompt 的稳定英文名。
 - 可通过 `--include-images` 打包 `result-images/<角色英文名>/` 下的 `Jsf_*` 与 `Zf_*` 图片到角色目录（保留原始图片扩展名）。`Jsf_*01` 会命名为 `JSF_<角色英文名连字符>.png`，`Jsf_*02` / `Jsf_*03` 依次命名为 `JSF_2_<角色英文名连字符>.png` / `JSF_3_<角色英文名连字符>.png`；`Zf_*` 仍命名为 `ZF_<角色英文名连字符>.png`。
 - 可通过 `--images-only` 给 `characters/` 中已构建的角色补充图片，不会重建 prompt 或重新筛选音频。
 
-## Torch 阈值校准
+## 试听与手动指定
 
-可用脚本重新校准 Torch 音高阈值（以 librosa 基线为教师，默认使用 `balanced` 目标）：
+把测试构建和 Top 5 放到独立目录，保留原有 `characters/`：
 
 ```bash
-uv run python scripts/calibrate_torch_pitch.py --sample-size 300 --objective balanced
+uv run python main.py -c "Tsurumaru Tsuyoshi" --workers 4 --verbose \
+  --characters-dir audio-reviews/my-review/build \
+  --audio-review-dir audio-reviews/my-review/top5
 ```
 
-当前默认 Torch 阈值（`src/umamusume_character_build/quality_filter.py`，作为全局基线）：
+构建目录有 `audio_selection.json`；试听目录中有前五名的 WAV 和对应文本。再次试听时请换一个新的 `--audio-review-dir`，已有角色试听目录会被拒绝复用，避免旧排名音频残留。`--dry-run` 只打印排名，不写构建、报告或试听文件。
 
-- `torch_min_f0_std = 54`
-- `torch_max_pitch_range = 308`
+不加 `--audio-review-dir` 也会打印 Top 5 源音频路径，并保存 `audio_selection.json` 的 `top5` 和 `audio_top5.csv`，自动采用 Top 1。JSON 中的 `score` 仅是规则分，最终顺序以 `rank` 为准；声线分独立位于 `representativeness_cosine`。
+
+## 接入探索项目中的更多音频
+
+无需复制素材，使用额外的角色音频根目录（可重复传入）：
+
+```bash
+uv run python main.py -c "Tokai Teio" --workers 4 \
+  --extra-voice-dir "/Volumes/ZHITAI2T/dev/voice-clone-analysis/voicedata_set/dpkg-voices" \
+  --characters-dir audio-reviews/external/build \
+  --audio-review-dir audio-reviews/external/top5
+```
+
+也可添加 `wiki-voices`、`dpkg-character-voice` 根目录。通过角色索引 ID/完整中日英文名匹配，例如 `1003-トウカイテイオー`；递归读取剧情子目录，不做模糊子串匹配。输出记录所有源目录和绝对路径。额外根目录不存在会报错，避免外置盘未挂载时误以为完成了合并。
+
+本次复用探索项目的角色相对统计、递归素材发现、ID/日文目录适配、候选 CSV 导出思路。其 RoleTone 适配器尚未实现，因此这里直接调用随项目复制的 RoleTone；不接入该项目的拼接参考、TTS probe、ASR 或训练数据导出流程。
+
+## 手动选择
+
+已确认某条更合适时，可以直接指定（只能用于单个角色，仍需满足音频/文本门槛；报告会标记 `selection_mode=manual`）：
+
+```bash
+uv run python main.py -c "Tsurumaru Tsuyoshi" \
+  --reference-audio "result-voices/Tsurumaru Tsuyoshi/0039_snd_voi_home_107301_cue0007_voice90007.wav" \
+  --characters-dir audio-reviews/manual-choice
+```
+
+手动选择仅对这次命令生效；之后不带 `--reference-audio` 的普通构建会重新自动筛选。
+
+`scripts/calibrate_torch_pitch.py` 仅保留为旧版 Torch/librosa 对比诊断，已补上正确采样率和 WAV 支持，其阈值不再用于当前构建，也不能作为克隆质量的验证。

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-Calibrate torch pitch thresholds against librosa baseline labels.
+Legacy diagnostic: compare Torch pitch thresholds against librosa labels.
+
+The v2 selector uses one CPU pYIN backend; these thresholds are no longer used
+for selection. Agreement here is not evidence of voice-cloning quality.
 
 Usage:
   uv run python scripts/calibrate_torch_pitch.py --sample-size 300 --objective balanced
@@ -36,7 +39,7 @@ def _parse_args() -> argparse.Namespace:
 
 def _load_rows(args: argparse.Namespace):
     voice_root = Path(args.voice_root)
-    all_files = sorted(voice_root.glob("*/*.mp3"))
+    all_files = sorted(p for p in voice_root.glob("*/*") if p.suffix.lower() in {".mp3", ".wav"})
     random.seed(args.seed)
     files = random.sample(all_files, min(args.sample_size, len(all_files)))
 
@@ -54,6 +57,7 @@ def _load_rows(args: argparse.Namespace):
         try:
             f0, voiced_flag, _ = librosa.pyin(
                 samples,
+                sr=sample_rate,
                 fmin=librosa.note_to_hz("C2"),
                 fmax=librosa.note_to_hz("C7"),
             )
@@ -155,6 +159,7 @@ def _find_best_thresholds(rows, objective: str):
 
 
 def main() -> None:
+    print("Legacy diagnostic only: v2 selection does not use Torch pitch thresholds.")
     args = _parse_args()
     rows, stats = _load_rows(args)
     if not rows:

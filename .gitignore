@@ -18,3 +18,10 @@ result-prompts/
 result-voices/
 # Generate by umamusume-voice-data
 result-images/
+
+# Local audio comparisons and listening candidates
+audio-reviews/
+.cache/
+modelsweights/
+third_party/RoleTone/inputs/
+third_party/RoleTone/outputs/

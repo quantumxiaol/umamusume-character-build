@@ -8,36 +8,19 @@ import json
 import logging
 import re
 import shutil
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .model import CharacterConfig, Metadata, Personality, VoiceConfig
-from .quality_filter import (
-    AudioFilterConfig,
-    AudioQuality,
-    analyze_audio,
-    character_adaptive_audio_config,
-    get_audio_analysis_device,
-    is_valid_japanese_text,
-    quality_reason,
-    score_audio,
-)
+from .quality_filter import AudioQuality
+from .audio_selection import AudioSelection, _select_best_audio, export_reference
+from .audio_ranking import RankingOptions
+from .voice_sources import character_voice_dirs
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class AudioSelection:
-    audio_path: Path
-    text_jp: Optional[Path]
-    text_zh: Optional[Path]
-    quality: AudioQuality
-    audio_issue: Optional[str]
-    size_bytes: int
-    text_score: float
 
 
 @dataclass(frozen=True)
@@ -46,6 +29,7 @@ class CharacterNameRecord:
     name_en: str
     name_jp: Optional[str] = None
     wiki_title: Optional[str] = None
+    character_id: Optional[str] = None
 
 
 def _normalize_name(value: str) -> str:
@@ -107,6 +91,7 @@ def _load_character_map(
                 name_en=name_en,
                 name_jp=name_jp,
                 wiki_title=wiki_title,
+                character_id=str(item["id"]) if item.get("id") is not None else None,
             )
 
     if overrides_path and overrides_path.exists():
@@ -129,359 +114,10 @@ def _load_character_map(
                 name_en=name_en,
                 name_jp=existing.name_jp if existing else None,
                 wiki_title=existing.wiki_title if existing else None,
+                character_id=existing.character_id if existing else None,
             )
 
     return records
-
-
-def _iter_audio_files(voice_dir: Path) -> List[Path]:
-    return sorted(
-        [p for p in voice_dir.iterdir() if p.is_file() and p.suffix.lower() in {".mp3", ".wav"}],
-        key=lambda p: p.stat().st_size,
-        reverse=True,
-    )
-
-
-def _find_text_files(audio_path: Path) -> Tuple[Optional[Path], Optional[Path]]:
-    stem = audio_path.stem
-    jp = audio_path.with_name(f"{stem}_jp.txt")
-    zh = audio_path.with_name(f"{stem}_zh.txt")
-    bare = audio_path.with_name(f"{stem}.txt")
-    if not jp.exists() and bare.exists():
-        jp = bare
-    return (jp if jp.exists() else None, zh if zh.exists() else None)
-
-
-def _load_text(text_path: Path) -> str:
-    return text_path.read_text(encoding="utf-8").strip()
-
-
-def _reference_text_style_score(text: str) -> float:
-    """
-    Prefer neutral spoken references over highly emotional, stuttered, or acted lines.
-    The text side is only a proxy, so this is a ranking penalty instead of a hard filter.
-    """
-    if not text:
-        return 0.0
-
-    score = 0.0
-    exclamations = text.count("！") + text.count("!")
-    questions = text.count("？") + text.count("?")
-    ellipses = text.count("…") + text.count("...")
-    musical_marks = text.count("♪") + text.count("♡") + text.count("♥")
-    drawn_marks = text.count("～")
-    prolonged_marks = len(re.findall(r"[ぁ-んァ-ン][ー〜～]+", text))
-    small_vowel_drawls = len(re.findall(r"[ぁ-んァ-ン][ぁぃぅぇぉァィゥェォ]", text))
-    drawl_endings = len(re.findall(r"(?:よね|だね|かな|な|わ|ぞ|ね|よ)[ぇぁぃぅぉー〜～]", text))
-
-    score -= min(exclamations, 3) * 0.9
-    score -= min(questions, 2) * 0.45
-    score -= min(ellipses, 4) * 0.25
-    score -= min(musical_marks, 2) * 2.0
-    score -= min(drawn_marks, 3) * 0.25
-    score -= min(prolonged_marks, 4) * 1.1
-    score -= min(small_vowel_drawls, 4) * 0.9
-    score -= min(drawl_endings, 3) * 1.0
-    score -= min(len(re.findall(r"[！？!?]{2,}", text)), 2) * 1.5
-
-    # Stuttered kana separated by punctuation, e.g. お、お姉さま / い、い、い.
-    stutter_matches = re.findall(r"([ぁ-んァ-ン])(?:[、,・]\1){1,}", text)
-    score -= min(len(stutter_matches), 4) * 3.0
-
-    emotional_patterns = [
-        r"うう",
-        r"うぅ",
-        r"ふえ",
-        r"うぇ",
-        r"はう",
-        r"はふ",
-        r"ふふ",
-        r"えへ",
-        r"はわ",
-        r"あう",
-        r"泣",
-        r"ドキドキ",
-        r"いたずら",
-        r"ハロウィン",
-        r"ヴァンパイア",
-        r"オバケ",
-        r"コウモリ",
-        r"衣装",
-        r"お菓子",
-        r"びゅーん",
-        r"あはは",
-        r"えへへ",
-        r"げげ",
-        r"くそ",
-        r"いやぁ",
-        r"ああ",
-        r"喜び",
-        r"嬉",
-        r"楽し",
-        r"最高",
-        r"眩し",
-        r"キラキラ",
-        r"はしゃ",
-        r"熱血",
-        r"緊張",
-        r"泣",
-        r"怒",
-        r"叫",
-        r"悲",
-    ]
-    for pattern in emotional_patterns:
-        if re.search(pattern, text):
-            score -= 1.25
-
-    neutral_patterns = [
-        r"してたら",
-        r"届いた",
-        r"会った",
-        r"見つけた",
-        r"拾って",
-        r"準備",
-        r"読んで",
-        r"走って",
-        r"思った",
-        r"判断",
-        r"確認",
-        r"継続",
-        r"案内",
-    ]
-    for pattern in neutral_patterns:
-        if re.search(pattern, text):
-            score += 0.5
-
-    if (
-        exclamations == 0
-        and musical_marks == 0
-        and len(stutter_matches) == 0
-        and not re.search(r"うう|うぅ|ふえ|うぇ|はう|あう|あはは|えへへ", text)
-    ):
-        score += 1.5
-
-    return score
-
-
-def _spoken_char_count(text: str) -> int:
-    return len(re.findall(r"[0-9A-Za-zぁ-んァ-ン一-龯々〆ヵヶ]", text))
-
-
-def _speech_rate_score(text: str, effective_duration: Optional[float]) -> float:
-    if not text or not effective_duration or effective_duration <= 0.0:
-        return 0.0
-
-    chars = _spoken_char_count(text)
-    if chars < 8:
-        return -0.5
-
-    chars_per_second = chars / effective_duration
-    if 3.8 <= chars_per_second <= 6.8:
-        return 0.8
-    if 3.0 <= chars_per_second < 3.8:
-        return 0.2
-    if 6.8 < chars_per_second <= 7.6:
-        return -0.4
-    if chars_per_second > 7.6:
-        return -1.2 - min((chars_per_second - 7.6) * 0.4, 2.0)
-    return -1.0
-
-
-def _evaluate_candidate(
-    audio_path_str: str,
-    text_jp_str: Optional[str],
-    text_zh_str: Optional[str],
-) -> Tuple[str, Optional[str], Optional[str], AudioQuality, int, float, Optional[str], List[Tuple[str, str]]]:
-    audio_path = Path(audio_path_str)
-    issues: List[Tuple[str, str]] = []
-    text_score = 0.0
-    jp_text = ""
-
-    penalties = {
-        "humming_or_singing": 6.0,
-        "repetitive_kana": 4.0,
-        "too_many_ellipsis": 4.0,
-        "too_many_symbols": 3.0,
-        "too_short": 2.0,
-        "too_long": 2.0,
-        "no_kanji": 2.0,
-        "acted_or_filler": 2.5,
-    }
-
-    if text_jp_str:
-        try:
-            jp_text = Path(text_jp_str).read_text(encoding="utf-8").strip()
-        except Exception:
-            jp_text = ""
-            issues.append(("jp", "read_error"))
-        if jp_text:
-            valid, reason = is_valid_japanese_text(jp_text)
-            if valid:
-                text_score += 0.6
-            else:
-                text_score -= penalties.get(reason, 1.5)
-                issues.append(("jp", reason))
-            text_score += _reference_text_style_score(jp_text)
-        else:
-            text_score -= 0.5
-            issues.append(("jp", "empty"))
-
-    if text_zh_str:
-        try:
-            zh_text = Path(text_zh_str).read_text(encoding="utf-8").strip()
-        except Exception:
-            zh_text = ""
-            issues.append(("zh", "read_error"))
-        if zh_text:
-            text_score += 0.2
-        else:
-            text_score -= 0.5
-            issues.append(("zh", "empty"))
-
-    quality, audio_reason = analyze_audio(audio_path_str)
-    if audio_reason:
-        issues.append(("audio", audio_reason))
-    text_score += _speech_rate_score(jp_text, quality.effective_duration)
-
-    size_bytes = audio_path.stat().st_size
-    return (audio_path_str, text_jp_str, text_zh_str, quality, size_bytes, text_score, audio_reason, issues)
-
-
-def _iter_candidates(
-    audio_paths: Iterable[Path],
-) -> Iterable[Tuple[str, Optional[str], Optional[str]]]:
-    for audio_path in audio_paths:
-        text_jp, text_zh = _find_text_files(audio_path)
-        yield (
-            audio_path.as_posix(),
-            text_jp.as_posix() if text_jp else None,
-            text_zh.as_posix() if text_zh else None,
-        )
-
-
-def _select_best_audio(
-    voice_dir: Path,
-    max_candidates: Optional[int] = None,
-    workers: int = 1,
-) -> Optional[AudioSelection]:
-    audio_files = _iter_audio_files(voice_dir)
-    if not audio_files:
-        return None
-
-    config = AudioFilterConfig()
-    candidates = audio_files if max_candidates is None else audio_files[:max_candidates]
-    selections: List[AudioSelection] = []
-    worker_count = max(1, int(workers or 1))
-    analysis_device = get_audio_analysis_device()
-    if analysis_device != "cpu" and worker_count > 1:
-        logger.info(
-            "Audio analysis device is %s, forcing workers=1 to avoid multi-process GPU contention.",
-            analysis_device,
-        )
-        worker_count = 1
-    candidate_args = list(_iter_candidates(candidates))
-
-    def _handle_result(
-        result: Tuple[str, Optional[str], Optional[str], AudioQuality, int, float, Optional[str], List[Tuple[str, str]]],
-    ) -> None:
-        audio_path_str, text_jp_str, text_zh_str, quality, size_bytes, text_score, audio_reason, issues = result
-        display_path = audio_path_str
-        for issue_type, reason in issues:
-            if issue_type == "jp":
-                logger.info('Flag "%s": jp text issue (%s)', display_path, reason)
-            elif issue_type == "zh":
-                logger.info('Flag "%s": zh text issue (%s)', display_path, reason)
-            elif issue_type == "audio":
-                # Audio issue is re-evaluated with per-character adaptive thresholds later.
-                continue
-            else:
-                logger.info('Flag "%s": issue (%s)', display_path, reason)
-
-        selections.append(
-            AudioSelection(
-                audio_path=Path(audio_path_str),
-                text_jp=Path(text_jp_str) if text_jp_str else None,
-                text_zh=Path(text_zh_str) if text_zh_str else None,
-                quality=quality,
-                audio_issue=audio_reason,
-                size_bytes=size_bytes,
-                text_score=text_score,
-            )
-        )
-
-    if worker_count > 1 and len(candidate_args) > 1:
-        with ProcessPoolExecutor(max_workers=worker_count) as executor:
-            future_map = {
-                executor.submit(_evaluate_candidate, *args): args[0] for args in candidate_args
-            }
-            for future in as_completed(future_map):
-                try:
-                    _handle_result(future.result())
-                except Exception as exc:
-                    logger.warning('Flag "%s": analysis exception (%s)', future_map[future], exc)
-    else:
-        for args in candidate_args:
-            _handle_result(_evaluate_candidate(*args))
-
-    if not selections:
-        return None
-
-    pitch_backend = "torch" if analysis_device != "cpu" else "librosa"
-    config = character_adaptive_audio_config(
-        [s.quality for s in selections],
-        config=config,
-        pitch_backend=pitch_backend,
-    )
-    min_f0_std = config.torch_min_f0_std if pitch_backend == "torch" else config.min_f0_std
-    max_pitch_range = config.torch_max_pitch_range if pitch_backend == "torch" else config.max_pitch_range
-    logger.info(
-        "Adaptive thresholds for %s (%s): min_centroid=%.1f min_f0_std=%.1f max_pitch_range=%.1f",
-        voice_dir.name,
-        pitch_backend,
-        config.min_centroid,
-        min_f0_std,
-        max_pitch_range,
-    )
-
-    adjusted: List[AudioSelection] = []
-    for selection in selections:
-        reason = quality_reason(selection.quality, config=config, pitch_backend=pitch_backend)
-        if reason:
-            logger.info('Flag "%s": audio issue (%s)', selection.audio_path, reason)
-        adjusted.append(
-            AudioSelection(
-                audio_path=selection.audio_path,
-                text_jp=selection.text_jp,
-                text_zh=selection.text_zh,
-                quality=selection.quality,
-                audio_issue=reason,
-                size_bytes=selection.size_bytes,
-                text_score=selection.text_score,
-            )
-        )
-    selections = adjusted
-
-    def _score(selection: AudioSelection) -> float:
-        size_bonus = min(selection.size_bytes / 1_000_000.0, 5.0) * 0.1
-        return score_audio(selection.quality, config, pitch_backend=pitch_backend) + selection.text_score + size_bonus
-
-    valid_audio = [s for s in selections if s.audio_issue is None]
-    pool = valid_audio if valid_audio else selections
-    pool.sort(key=_score, reverse=True)
-
-    selected = pool[0]
-    if selected.audio_issue:
-        logger.warning(
-            "No fully valid clone audio found in %s, fallback selected %s (%s)",
-            voice_dir,
-            selected.audio_path,
-            selected.audio_issue,
-        )
-    logger.info(
-        'Selected "%s" as clone reference (score basis: quality + text + size)',
-        selected.audio_path,
-    )
-    return selected
 
 
 def _load_prompt(prompt_path: Path) -> str:
@@ -495,26 +131,17 @@ def _copy_prompt(prompt_path: Path, character_dir: Path) -> Path:
 
 
 def _copy_audio(selection: AudioSelection, character_dir: Path) -> Tuple[Path, Optional[Path], Optional[Path]]:
-    _cleanup_reference_assets(character_dir)
-
-    audio_suffix = selection.audio_path.suffix.lower()
-    audio_target = character_dir / f"reference{audio_suffix}"
-    shutil.copy2(selection.audio_path, audio_target)
-
-    text_jp_target = None
-    if selection.text_jp:
-        text_jp_target = character_dir / "reference_jp.txt"
-        shutil.copy2(selection.text_jp, text_jp_target)
-
-    text_zh_target = None
-    if selection.text_zh:
-        text_zh_target = character_dir / "reference_zh.txt"
-        shutil.copy2(selection.text_zh, text_zh_target)
-    elif selection.text_jp:
-        text_zh_target = character_dir / "reference_zh.txt"
-        text_zh_target.write_text("", encoding="utf-8")
-
-    return audio_target, text_jp_target, text_zh_target
+    # Stage first: a manually selected input may be the existing reference itself.
+    with tempfile.TemporaryDirectory(prefix=".reference-", dir=character_dir.parent) as staging:
+        staged = export_reference(selection, Path(staging))
+        _cleanup_reference_assets(character_dir)
+        targets = []
+        for path in staged:
+            target = character_dir / path.name if path else None
+            if path:
+                shutil.move(str(path), target)
+            targets.append(target)
+    return tuple(targets)
 
 
 def _build_character_config(
@@ -526,6 +153,7 @@ def _build_character_config(
     text_zh_target: Optional[Path],
     quality: Optional[AudioQuality],
     no_voice: bool = False,
+    tts_model: str = "IndexTTS2",
 ) -> CharacterConfig:
     ref_text_path = None
     if text_jp_target:
@@ -547,7 +175,7 @@ def _build_character_config(
         system_prompt=prompt_text,
         personality=Personality(),
         voice_config=VoiceConfig(
-            model="IndexTTS2",
+            model=tts_model,
             ref_audio_path=ref_audio_path,
             ref_text_path=ref_text_path,
             no_voice="true" if no_voice else "false",
@@ -798,13 +426,25 @@ def build_characters(
     max_candidates: Optional[int] = None,
     include_images: bool = False,
     character_name_overrides_path: Optional[Path] = None,
+    audio_review_dir: Optional[Path] = None,
+    reference_audio: Optional[Path] = None,
+    tts_model: str = "IndexTTS2",
+    ranking_options: Optional[RankingOptions] = None,
+    extra_voice_dirs: tuple[Path, ...] = (),
 ) -> List[str]:
+    for root in extra_voice_dirs:
+        if not root.is_dir():
+            raise FileNotFoundError(f"Extra voice root is unavailable: {root}")
+    options = ranking_options or RankingOptions(cache_dir=Path(".cache/audio-selection"))
+    if dry_run:
+        # No cache/report/model-directory writes in preview mode.
+        options = replace(options, cache_dir=None)
     prompt_files = sorted([p for p in prompt_dir.iterdir() if p.is_file() and p.suffix.lower() in {".md", ".txt"}])
     if voice_dir.exists():
         voice_dirs = { _normalize_name(p.name): p for p in voice_dir.iterdir() if p.is_dir() }
     else:
         logger.warning(
-            "Voice directory not found: %s. Characters will still be built with no_voice=true.",
+            "Primary voice directory not found: %s; checking additional roots and explicit reference.",
             voice_dir,
         )
         voice_dirs = {}
@@ -814,6 +454,9 @@ def build_characters(
     target_set: Optional[Set[str]] = None
     if target_characters:
         target_set = {_normalize_name(name) for name in target_characters if name and name.strip()}
+
+    if reference_audio and (not target_set or len(target_set) != 1):
+        raise ValueError("reference_audio requires exactly one target character")
 
     built: List[str] = []
 
@@ -829,20 +472,34 @@ def build_characters(
             logger.warning("Skip %s: prompt file is empty", prompt_en)
             continue
 
-        selection: Optional[AudioSelection] = None
-        no_voice = False
-        if not voice_path:
-            no_voice = True
-            logger.warning("Build %s without voice: voice directory not found", prompt_en)
-        else:
-            selection = _select_best_audio(voice_path, workers=workers, max_candidates=max_candidates)
-            if not selection:
-                no_voice = True
-                logger.warning("Build %s without voice: no valid audio after filtering in %s", prompt_en, voice_path)
-
         name_info = _resolve_name_info(prompt_en, character_names, prompt_text)
+        record = character_names.get(_character_lookup_key(prompt_en))
+        voice_matches = []
+        for root in (voice_dir, *extra_voice_dirs):
+            voice_matches.extend(character_voice_dirs(
+                root, names=[prompt_en, name_info["name_en"], name_info["name_jp"], name_info["name_zh"]],
+                character_id=record.character_id if record else None))
+        if voice_matches:
+            voice_path = voice_matches[0]
         character_slug = _slugify(name_info["name_en"])
         character_dir = output_dir / character_slug
+
+        selection: Optional[AudioSelection] = None
+        no_voice = False
+        if not voice_path and not reference_audio:
+            logger.warning("Build %s without voice: voice directory not found", prompt_en)
+        selection = _select_best_audio(
+            voice_path or (reference_audio.parent if reference_audio else voice_dir / prompt_en),
+            workers=workers, max_candidates=max_candidates,
+            report_path=None if dry_run else character_dir / "audio_selection.json",
+            review_dir=audio_review_dir / character_slug if audio_review_dir and not dry_run else None,
+            reference_audio=reference_audio,
+            ranking_options=options,
+            extra_voice_dirs=tuple(voice_matches[1:]),
+        )
+        if not selection:
+            no_voice = True
+            logger.warning("Build %s without voice: no valid audio after filtering in %s", prompt_en, voice_path)
 
         logger.info("Building character %s -> %s", prompt_en, character_dir)
 
@@ -870,6 +527,7 @@ def build_characters(
             text_zh_target=text_zh_target,
             quality=selection.quality if selection else None,
             no_voice=no_voice,
+            tts_model=tts_model,
         )
         _save_character_config(character_config)
         if include_images:
@@ -948,6 +606,11 @@ class CharacterBuilder:
         target_characters: Optional[Iterable[str]] = None,
         max_candidates: Optional[int] = None,
         include_images: bool = False,
+        audio_review_dir: Optional[str] = None,
+        reference_audio: Optional[str] = None,
+        tts_model: str = "IndexTTS2",
+        ranking_options: Optional[RankingOptions] = None,
+        extra_voice_dirs: Optional[Iterable[str]] = None,
     ) -> List[str]:
         return build_characters(
             prompt_dir=self.prompt_dir,
@@ -960,6 +623,11 @@ class CharacterBuilder:
             target_characters=target_characters,
             max_candidates=max_candidates,
             include_images=include_images,
+            audio_review_dir=Path(audio_review_dir) if audio_review_dir else None,
+            reference_audio=Path(reference_audio) if reference_audio else None,
+            tts_model=tts_model,
+            ranking_options=ranking_options,
+            extra_voice_dirs=tuple(Path(p) for p in (extra_voice_dirs or ())),
             character_name_overrides_path=self.character_name_overrides_path,
         )
 
