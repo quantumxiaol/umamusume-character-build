@@ -1,0 +1,12 @@
+{
+  "tokai_teio": {
+    "path": "Tokai Teio/041003002_cue_004_s0005.wav",
+    "audio_sha256": "d66cbcc9a88fafbbc6dff89f75972db0fbcacf135d9f65754ad6e10a41a108ca",
+    "text_sha256": "24074ae95b61506df00d0ff3e7182fc00b65a556070481972b31ed099159f2e1"
+  },
+  "mejiro_mcqueen": {
+    "path": "Mejiro McQueen/0084_snd_voi_home_101302_cue0020_voice91024.wav",
+    "audio_sha256": "0cac57c6da2a510819ae4381bacfb8c5771f8f25ac402fd5eda1f9c9cfbe14b5",
+    "text_sha256": "b771dcabecdc28488958ce4a2334d4e3c3c74280e53b3cafe38d5b7fa5c45363"
+  }
+}

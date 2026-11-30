@@ -1,14 +1,14 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-07-15T09:16:04.360857+00:00",
+  "updated_at": "2026-11-23T05:57:39.246222+00:00",
   "sources": {
     "biligame": "https://wiki.biligame.com/umamusume/%E8%B5%9B%E9%A9%AC%E5%A8%98%E4%B8%80%E8%A7%88",
     "official": "https://umamusume.jp/character/"
   },
   "counts": {
-    "characters": 142,
-    "implemented": 131,
-    "variants": 259,
+    "characters": 146,
+    "implemented": 136,
+    "variants": 274,
     "unresolved": 0
   },
   "characters": [
@@ -248,6 +248,12 @@
           "is_base": false
         },
         {
+          "costume_id": "100903",
+          "wiki_title": "【陣風の花紺青】ダイワスカーレット",
+          "label": "【陣風の花紺青】",
+          "is_base": false
+        },
+        {
           "costume_id": "100901",
           "wiki_title": "大和赤骥",
           "label": null,
@@ -454,6 +460,12 @@
           "wiki_title": "【皓月の弓取り】鲁道夫象征",
           "label": "【皓月の弓取り】",
           "is_base": false
+        },
+        {
+          "costume_id": "101703",
+          "wiki_title": "【Adamant Sovereign】シンボリルドルフ",
+          "label": "【Adamant Sovereign】",
+          "is_base": false
         }
       ]
     },
@@ -470,6 +482,12 @@
           "costume_id": "101802",
           "wiki_title": "【クエルクス·キウイ一リス】气槽",
           "label": "【クエルクス·キウイ一リス】",
+          "is_base": false
+        },
+        {
+          "costume_id": "101803",
+          "wiki_title": "【悠久なるヘカテイア】エアグルーヴ",
+          "label": "【悠久なるヘカテイア】",
           "is_base": false
         },
         {
@@ -522,6 +540,12 @@
           "costume_id": "102002",
           "wiki_title": "【ソワレ・ド・シャトン】青云天空",
           "label": "【ソワレ・ド・シャトン】",
+          "is_base": false
+        },
+        {
+          "costume_id": "102003",
+          "wiki_title": "【渚のきまぐれオランジュ】セイウンスカイ",
+          "label": "【渚のきまぐれオランジュ】",
           "is_base": false
         }
       ]
@@ -753,6 +777,12 @@
           "costume_id": "102902",
           "wiki_title": "【茶の子雪ん子】雪之美人",
           "label": "【茶の子雪ん子】",
+          "is_base": false
+        },
+        {
+          "costume_id": "102903",
+          "wiki_title": "【熟れしめでたし実り姫】ユキノビジン",
+          "label": "【熟れしめでたし実り姫】",
           "is_base": false
         }
       ]
@@ -1112,6 +1142,12 @@
           "wiki_title": "新光风",
           "label": null,
           "is_base": true
+        },
+        {
+          "costume_id": "104302",
+          "wiki_title": "【ガブガブ☆スキャンプ】シンコウウインディ",
+          "label": "【ガブガブ☆スキャンプ】",
+          "is_base": false
         }
       ]
     },
@@ -1855,18 +1891,31 @@
           "wiki_title": "【清らに星澄むスノーロリィタ】目白光明",
           "label": "【清らに星澄むスノーロリィタ】",
           "is_base": false
+        },
+        {
+          "costume_id": "107403",
+          "wiki_title": "【海辺のエレガンスシフォン】メジロブライト",
+          "label": "【海辺のエレガンスシフォン】",
+          "is_base": false
         }
       ]
     },
     {
-      "id": null,
+      "id": "1075",
       "name_cn": "谋勇兼备",
       "name_en": "Daring Tact",
       "name_ja": "デアリングタクト",
       "official_slug": "daringtact",
-      "implemented": false,
-      "wiki_title": null,
-      "variants": []
+      "implemented": true,
+      "wiki_title": "谋勇兼备",
+      "variants": [
+        {
+          "costume_id": "107501",
+          "wiki_title": "谋勇兼备",
+          "label": null,
+          "is_base": true
+        }
+      ]
     },
     {
       "id": "1076",
@@ -2447,12 +2496,12 @@
       "name_ja": "ロイスアンドロイス",
       "official_slug": "royceandroyce",
       "implemented": true,
-      "wiki_title": "【Inspiring Genius】ロイスアンドロイス",
+      "wiki_title": "莱斯莱斯",
       "variants": [
         {
           "costume_id": "110301",
-          "wiki_title": "【Inspiring Genius】ロイスアンドロイス",
-          "label": "【Inspiring Genius】",
+          "wiki_title": "莱斯莱斯",
+          "label": null,
           "is_base": true
         }
       ]
@@ -2563,6 +2612,12 @@
           "wiki_title": "大鸣大放",
           "label": null,
           "is_base": true
+        },
+        {
+          "costume_id": "110802",
+          "wiki_title": "【Claret Nosferatu】ドゥラメンテ",
+          "label": "【Claret Nosferatu】",
+          "is_base": false
         }
       ]
     },
@@ -2660,6 +2715,12 @@
           "wiki_title": "房一潘多拉",
           "label": null,
           "is_base": true
+        },
+        {
+          "costume_id": "111302",
+          "wiki_title": "【Snatchin' Hearts ♡】フサイチパンドラ",
+          "label": "【Snatchin' Hearts ♡】",
+          "is_base": false
         }
       ]
     },
@@ -2812,6 +2873,16 @@
       ]
     },
     {
+      "id": null,
+      "name_cn": "真诚",
+      "name_en": "Genuine",
+      "name_ja": "ジェニュイン",
+      "official_slug": "genuine",
+      "implemented": false,
+      "wiki_title": null,
+      "variants": []
+    },
+    {
       "id": "1124",
       "name_cn": "吹波糖",
       "name_en": "Bubble Gum Fellow",
@@ -2858,6 +2929,12 @@
           "wiki_title": "超常骏骥",
           "label": null,
           "is_base": true
+        },
+        {
+          "costume_id": "112702",
+          "wiki_title": "【剛毅なる紫焔】フェノーメノ",
+          "label": "【剛毅なる紫焔】",
+          "is_base": false
         }
       ]
     },
@@ -3020,12 +3097,12 @@
       "name_ja": "キセキ",
       "official_slug": "kiseki",
       "implemented": true,
-      "wiki_title": "【Miracle Author】キセキ",
+      "wiki_title": "神业",
       "variants": [
         {
           "costume_id": "113701",
-          "wiki_title": "【Miracle Author】キセキ",
-          "label": "【Miracle Author】",
+          "wiki_title": "神业",
+          "label": null,
           "is_base": true
         }
       ]
@@ -3051,14 +3128,21 @@
       "variants": []
     },
     {
-      "id": null,
+      "id": "1141",
       "name_cn": "神威启示",
       "name_en": "Epiphaneia",
       "name_ja": "エピファネイア",
       "official_slug": "epiphaneia",
-      "implemented": false,
-      "wiki_title": null,
-      "variants": []
+      "implemented": true,
+      "wiki_title": "神威启示",
+      "variants": [
+        {
+          "costume_id": "114101",
+          "wiki_title": "神威启示",
+          "label": null,
+          "is_base": true
+        }
+      ]
     },
     {
       "id": null,
@@ -3088,21 +3172,45 @@
       ]
     },
     {
-      "id": null,
+      "id": "1144",
       "name_cn": "玫瑰帝国",
       "name_en": "Rose Kingdom",
       "name_ja": "ローズキングダム",
       "official_slug": "rosekingdom",
-      "implemented": false,
-      "wiki_title": null,
-      "variants": []
+      "implemented": true,
+      "wiki_title": "玫瑰帝国",
+      "variants": [
+        {
+          "costume_id": "114401",
+          "wiki_title": "玫瑰帝国",
+          "label": null,
+          "is_base": true
+        }
+      ]
     },
     {
-      "id": null,
+      "id": "1145",
       "name_cn": "统治地位",
       "name_en": "Rulership",
       "name_ja": "ルーラーシップ",
       "official_slug": "rulership",
+      "implemented": true,
+      "wiki_title": "统治地位",
+      "variants": [
+        {
+          "costume_id": "114501",
+          "wiki_title": "统治地位",
+          "label": null,
+          "is_base": true
+        }
+      ]
+    },
+    {
+      "id": null,
+      "name_cn": "乐透心",
+      "name_en": "Efforia",
+      "name_ja": "エフフォーリア",
+      "official_slug": "efforia",
       "implemented": false,
       "wiki_title": null,
       "variants": []
@@ -3113,6 +3221,33 @@
       "name_en": "Titleholder",
       "name_ja": "タイトルホルダー",
       "official_slug": "titleholder",
+      "implemented": false,
+      "wiki_title": null,
+      "variants": []
+    },
+    {
+      "id": "1149",
+      "name_cn": "蝴蝶兰",
+      "name_en": "Phalaenopsis",
+      "name_ja": "ファレノプシス",
+      "official_slug": "phalaenopsis",
+      "implemented": true,
+      "wiki_title": "蝴蝶兰",
+      "variants": [
+        {
+          "costume_id": "114901",
+          "wiki_title": "蝴蝶兰",
+          "label": null,
+          "is_base": true
+        }
+      ]
+    },
+    {
+      "id": null,
+      "name_cn": "玛莲必胜",
+      "name_en": "Win Marilyn",
+      "name_ja": "ウインマリリン",
+      "official_slug": "winmarilyn",
       "implemented": false,
       "wiki_title": null,
       "variants": []

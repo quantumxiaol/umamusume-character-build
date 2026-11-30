@@ -6,18 +6,42 @@
 
 ## 前置数据来源
 
-本项目**不负责抓取原始数据**，依赖以下两个上游项目先产出结果文件：
+现役角色的 roleplay prompt 以相邻 `umamusume-agent/characters` 为准，克隆参考录音和配套台词以 `umamusume-anime/characters` 为准。在 build 仓库根目录运行：
 
-1. `umamusume-agent-prompt`
-2. `umamusume-voice-data`
+```bash
+uv run python scripts/sync_character_assets.py          # 列出 build 中需要更新的文件
+uv run python scripts/sync_character_assets.py --apply
+```
 
-构建前请保证当前仓库根目录已有：
+只补录 crawler 新增的角色时，在 build 根目录运行下面的命令。省略 `--apply` 可以预览待补名单。
 
-- `result-prompts/`：来自 `umamusume-agent-prompt` 的角色提示词结果（如 `Admire_Vega.md`）
-- `result-voices/`：来自 `umamusume-voice-data` 的角色语音结果（如 `Admire Vega/*.mp3 + *_jp.txt + *_zh.txt`，或 `*.wav + 同名 .txt`）
-- `result-images/`：可选，角色图片结果（如 `Admire Vega/Jsf_103301.png + Zf_103301.png`）
-- `umamusume_characters.json`：角色索引，同时支持旧版“中文名 -> 英文名”字典与 schema-v2 `characters[]` 格式
-- `character_name_overrides.json`：可选的“中文名 -> 英文名”人工覆盖，优先级高于角色索引
+```bash
+uv run python scripts/sync_character_assets.py --new-prompts-only --apply
+```
+
+此模式从相邻 crawler 的 `results/roleplay_prompt/<角色>/<角色>.md` 读取正文，补到 `result-prompts/`，包括友人和 NPC。已有同角色的 Markdown 或文本稿会保留。`_notes/` 中的溯源笔记只供查阅。
+
+完整同步会更新构建输入、现役角色卡的 `prompt.md` 和配置里的 `system_prompt`，并从 anime 导入参考音频、配套台词和语音配置。音频范围为索引中的赛马娘，以及骏川手纲、桐生院葵、秋川理事长。覆盖前的本地文件保存在命令打印的 `audio-reviews/backups/sync-*/`。可用 `--agent`、`--anime`、`--crawler` 指定来源。默认采用 agent 的现役 prompt，需要用 crawler 覆盖时可加 `--prefer-crawler`。
+
+### 从 DPKG 重建筛选用语音库
+
+```bash
+uv run python scripts/import_dpkg_voices.py
+```
+
+脚本读取 `results-dpkg/dpkg-voices/` 和 `results-dpkg/dpkg-character-voice/`，用相邻 crawler 的 `umamusume_characters.json` 同时核对目录 ID 和日文名。WAV 与同名日文台词导入为 `result-voices/<英文名>/<原始文件名>.wav` 和 `<原始文件名>_jp.txt`；已有角色沿用原英文目录拼写。旧库里同角色、相同日文台词只有一个非空译文时，同时保留 `_zh.txt`。可用 `--index`、`--source`、`--output` 更改路径。
+
+日常筛选直接读取 `result-voices/`，可以保留空的 `results-dpkg/` 目录。仅在两套 DPKG 导出就绪、需要重建候选库时运行导入命令。新库准备完毕后会整体替换输出目录。旧库完整保存在命令打印的 `audio-reviews/backups/dpkg-*/result-voices/`；以前的筛选报告中指向旧库的路径可以在这里找回。重建需要能容纳一份完整新库的磁盘空间。
+
+用当前算法生成新参考供对听，给每次试听指定新的输出目录：
+
+```bash
+uv run python main.py -c "Admire Vega" --workers 4 \
+  --characters-dir audio-reviews/vega-review/build \
+  --audio-review-dir audio-reviews/vega-review/top5
+```
+
+普通构建默认写入 `characters/`。没有 DPKG 数据的角色（如骏川手纲）可通过上面的资产同步保留 anime 的手选参考。图片打包仍可单独从 `result-images/<角色英文名>/` 读取。常规构建使用本仓库的 `umamusume_characters.json` 和可选的 `character_name_overrides.json`。
 
 ## 输出目录
 
@@ -117,7 +141,7 @@ uv run python main.py -c "Tsurumaru Tsuyoshi" --workers 4 --verbose \
 
 构建目录有 `audio_selection.json`；试听目录中有前五名的 WAV 和对应文本。再次试听时请换一个新的 `--audio-review-dir`，已有角色试听目录会被拒绝复用，避免旧排名音频残留。`--dry-run` 只打印排名，不写构建、报告或试听文件。
 
-不加 `--audio-review-dir` 也会打印 Top 5 源音频路径，并保存 `audio_selection.json` 的 `top5` 和 `audio_top5.csv`，自动采用 Top 1。JSON 中的 `score` 仅是规则分，最终顺序以 `rank` 为准；声线分独立位于 `representativeness_cosine`。
+每次构建都会打印前五名的源音频路径，并将排名保存到 `audio_selection.json` 的 `top5` 和 `audio_top5.csv`。默认采用第 1 名。已保存试听决定的角色按指定录音构建，算法排名仍可用来对听。JSON 中的 `rank` 是最终名次，`score` 是规则分，`representativeness_cosine` 是声线代表性。
 
 ## 接入探索项目中的更多音频
 
@@ -144,6 +168,8 @@ uv run python main.py -c "Tsurumaru Tsuyoshi" \
   --characters-dir audio-reviews/manual-choice
 ```
 
-手动选择仅对这次命令生效；之后不带 `--reference-audio` 的普通构建会重新自动筛选。
+命令行的 `--reference-audio` 优先级最高，只对本次构建生效。
+
+试听后确定长期采用某条录音时，将角色目录名、源录音的相对路径、录音与日文转写的 SHA-256 保存到语音库旁的 `<语音库目录名>.selections.json`。本项目的 `result-voices.selections.json` 记录了东海帝王和目白麦昆的参考。普通构建会核对角色、文件内容和音频质量，报告以 `selection_mode=curated` 标记这项决定。指定素材缺失、内容变化或不再合格时，构建会在改写该角色前报错。
 
 `scripts/calibrate_torch_pitch.py` 仅保留为旧版 Torch/librosa 对比诊断，已补上正确采样率和 WAV 支持，其阈值不再用于当前构建，也不能作为克隆质量的验证。

@@ -13,6 +13,8 @@ import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from umamusume_character_build.audio_cache import file_digest
+from umamusume_character_build.audio_ranking import RankingOptions
 from umamusume_character_build.audio_selection import (
     AudioSelection, _evaluate_candidate, _reference_text_style_score,
     _select_best_audio, _vocalization_score, export_reference,
@@ -196,6 +198,59 @@ class SelectionTest(unittest.TestCase):
                        side_effect=lambda p: AudioSelection(p, quality=valid_quality(), score_components={"score":1})):
                 self.assertEqual(_select_best_audio(root).audio_path, first.resolve())
                 self.assertEqual(_select_best_audio(root, reference_audio=second).audio_path, second.resolve())
+
+    def test_saved_choice_survives_rebuild_and_preserves_the_independent_ranking(self):
+        with tempfile.TemporaryDirectory() as d, patch(
+            "umamusume_character_build.audio_selection.analyze_audio", return_value=(valid_quality(), None)
+        ):
+            root = Path(d)
+            prompts = root / "prompts"
+            prompts.mkdir()
+            (prompts / "Example.md").write_text("persona")
+            voices = root / "voices"
+            role = voices / "Example"
+            role.mkdir(parents=True)
+            first = write_audio(role / "a.wav", duration=12)
+            chosen = write_audio(role / "b.wav", duration=9)
+            transcript = chosen.with_suffix(".txt")
+            transcript.write_text("明日はみんなで一緒に、新しいコースを走ります。", encoding="utf-8")
+            choices_path = root / "voices.selections.json"
+            choice = {"path": "Example/b.wav", "audio_sha256": file_digest(chosen),
+                      "text_sha256": file_digest(transcript)}
+            choices_path.write_text(json.dumps({"example": choice}))
+            names = root / "names.json"
+            names.write_text("{}")
+            args = dict(prompt_dir=prompts, voice_dir=voices, image_dir=root / "images",
+                        output_dir=root / "cards", character_map_path=names,
+                        ranking_options=RankingOptions(mode="rules"))
+            card = root / "cards" / "example"
+            report_path = card / "audio_selection.json"
+
+            self.assertEqual(build_characters(**args), ["example"])
+            report = json.loads(report_path.read_text())
+            self.assertEqual(report["selected_source"], str(chosen.resolve()))
+            self.assertEqual(report["top5"][0]["source"], str(first.resolve()))
+            self.assertEqual((report["selection_mode"], report["selected_rank"]), ("curated", 2))
+            self.assertEqual((card / "reference_jp.txt").read_bytes(), transcript.read_bytes())
+
+            build_characters(**args, max_candidates=1)
+            limited = json.loads(report_path.read_text())
+            self.assertEqual(limited["analyzed_count"], 1)
+            self.assertEqual(limited["selected_source"], str(chosen.resolve()))
+            before = {p.name: p.read_bytes() for p in card.iterdir()}
+            for change in ({"audio_sha256": "0" * 64}, {"text_sha256": "0" * 64},
+                           {"path": "Other/b.wav"}):
+                with self.subTest(change=change):
+                    choices_path.write_text(json.dumps({"example": {**choice, **change}}))
+                    with self.assertRaises(ValueError):
+                        build_characters(**args)
+                    self.assertEqual({p.name: p.read_bytes() for p in card.iterdir()}, before)
+
+            build_characters(**args, target_characters=["Example"], reference_audio=first)
+            explicit = json.loads(report_path.read_text())
+            self.assertEqual(explicit["selection_mode"], "manual")
+            self.assertEqual(explicit["selected_source"], str(first.resolve()))
+            self.assertEqual((card / "reference_jp.txt").read_bytes(), first.with_suffix(".txt").read_bytes())
 
     def test_edge_export_preserves_waveform_channels_rate_and_transcript(self):
         with tempfile.TemporaryDirectory() as d:

@@ -65,6 +65,17 @@ class CharacterNameMappingTest(unittest.TestCase):
                 "https://wiki.biligame.com/umamusume/机伶金花",
             )
 
+    def test_resolves_unindexed_role_from_its_own_identity_field(self) -> None:
+        for english, chinese, field, expected in (
+            ("Casino Drive", "娱乐场", "- **姓名与身份**：娱乐场（カジノドライヴ）", "カジノドライヴ"),
+            ("Hoshina Kiyoko", "保科健子", "- **姓名与职衔**：保科健子（保科健子／ほしな きよこ）", "保科健子"),
+            ("Hayakawa Tazuna", "骏川手纲", "扮演主体是特雷森学园的骏川手纲（駿川たづな）。", "駿川たづな"),
+            ("Kashimoto Riko", "樫本理子", "- **姓名与职衔**：樫本理子（代理理事长）", "Kashimoto Riko"),
+        ):
+            with self.subTest(english=english):
+                prompt = f"# 角色扮演提示词：{chinese}（{english}）\n- 室友：小栗帽（オグリキャップ）\n{field}"
+                self.assertEqual(_resolve_name_info(english, {}, prompt)["name_jp"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

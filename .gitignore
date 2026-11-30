@@ -19,6 +19,7 @@ result-voices/
 # Generate by umamusume-voice-data
 result-images/
 
+results-dpkg/
 # Local audio comparisons and listening candidates
 audio-reviews/
 .cache/

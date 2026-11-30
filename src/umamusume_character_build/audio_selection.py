@@ -20,6 +20,7 @@ from .quality_filter import (
 )
 from .audio_cache import analysis_versions, cache_key, file_digest, read_cache, write_cache
 from .audio_ranking import RankingOptions, rank_candidates
+from .voice_sources import ReferenceChoice
 
 logger = logging.getLogger(__name__)
 SELECTION_VERSION = "clone-reference-v3"
@@ -223,6 +224,7 @@ def _select_best_audio(
     reference_audio: Optional[Path] = None,
     ranking_options: Optional[RankingOptions] = None,
     extra_voice_dirs: tuple[Path, ...] = (),
+    choice: ReferenceChoice | None = None,
 ) -> Optional[AudioSelection]:
     import soundfile as sf
 
@@ -240,11 +242,14 @@ def _select_best_audio(
     paths = sorted({p.resolve() for root in roots if root.is_dir() for p in root.rglob("*")
                     if p.is_file() and p.suffix.lower() in {".mp3", ".wav", ".flac", ".ogg", ".m4a"}})
     if reference_audio:
+        choice = None
         reference_audio = reference_audio.resolve()
         if not reference_audio.is_file():
             raise ValueError(f"Reference audio does not exist: {reference_audio}")
         # Explicit choices bypass ranking, but still must pass recording/text gates.
         paths = [reference_audio]
+    if choice and choice.path not in paths:
+        raise ValueError(f"Saved reference missing from this character's voice sources: {choice.path}")
     selections: list[AudioSelection] = []
     pending = []
     for path in paths:
@@ -262,6 +267,9 @@ def _select_best_audio(
     pending.sort(key=lambda item: (not cfg.min_duration <= item[1] <= cfg.max_duration,
                                    abs(item[1] - 12), str(item[0])))
     if max_candidates is not None:
+        if choice:
+            # Keep the auditioned take inside the budget, preserving the other candidates' order.
+            pending.sort(key=lambda item: item[0] != choice.path)
         for path, _ in pending[max_candidates:]:
             selections.append(AudioSelection(path, audio_issue="candidate_limit"))
         pending = pending[:max_candidates]
@@ -284,12 +292,22 @@ def _select_best_audio(
         valid, duplicates, ranking = rank_candidates(valid, options)
     ranking["elapsed_seconds"] = round(time.perf_counter() - analyzed_at, 3)
     selected = valid[0] if valid else None
+    if choice:
+        selected = next((s for s in (*valid, *duplicates) if s.audio_path == choice.path), None)
+        if selected is None:
+            reason = next(s.audio_issue for s in selections if s.audio_path == choice.path)
+            raise ValueError(f"Saved reference is ineligible: {choice.path} ({reason})")
+        if (selected.source_sha256 != choice.audio_sha256 or not selected.text_jp
+                or file_digest(selected.text_jp) != choice.text_sha256):
+            raise ValueError(f"Saved reference audio or Japanese transcript changed: {choice.path}")
     for rank, item in enumerate(valid[:5], 1):
         logger.info("Reference #%d: %s (score=%.3f, duration=%.2fs, speech=%.2fs)",
                     rank, item.audio_path.name, item.score, item.quality.duration, item.quality.effective_duration)
         # Paths are useful even without --verbose; model diagnostics remain logs.
         print(f"  Reference #{rank}: {item.audio_path.resolve()}")
     print(f"  Audio ranking: {ranking['used']} ({ranking['status']})")
+    if choice:
+        print(f"  Using auditioned reference: {choice.path}")
     if not selected:
         logger.warning("No eligible clone reference in %s; leaving no_voice=true", voice_dir)
     if reference_audio and selected is None:
@@ -314,6 +332,9 @@ def _select_best_audio(
             "candidates": [_report_row(s, ranks.get(s.audio_path)) for s in
                            [*valid, *duplicates, *(s for s in selections if s.audio_issue is not None)]],
         }
+        if choice:
+            report["selection_mode"] = "curated"
+            report["selected_rank"] = ranks.get(choice.path)
         if review_dir:
             # Use a new directory for each review; never mix stale ranked audio into it.
             review_dir.mkdir(parents=True, exist_ok=False)

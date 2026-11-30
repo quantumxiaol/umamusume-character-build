@@ -18,7 +18,7 @@ from .model import CharacterConfig, Metadata, Personality, VoiceConfig
 from .quality_filter import AudioQuality
 from .audio_selection import AudioSelection, _select_best_audio, export_reference
 from .audio_ranking import RankingOptions
-from .voice_sources import character_voice_dirs
+from .voice_sources import character_voice_dirs, load_reference_choices
 
 logger = logging.getLogger(__name__)
 
@@ -392,6 +392,25 @@ def _extract_names_from_prompt(prompt_text: str) -> Tuple[Optional[str], Optiona
     return None, None, None
 
 
+def _japanese_name_from_profile(prompt_text: str, name_zh: str) -> Optional[str]:
+    # Crawler profiles give the written name before any pronunciation in parentheses.
+    if not name_zh:
+        return None
+    pattern = re.compile(
+        r"^(?:-\s*姓名(?:与(?:身份|职衔|所属))?[:：]\s*|扮演主体是[^（）()]*?)"
+        + re.escape(name_zh)
+        + r"\s*[（(]([ぁ-ヿ㐀-鿿々〆]+)(?:[/／][^（）()\n]+)?[）)]"
+    )
+    for line in prompt_text.splitlines()[:24]:
+        match = pattern.match(line.strip().replace("**", ""))
+        if match:
+            japanese = match.group(1)
+            same_name_ends = japanese[0] == name_zh[0] and japanese[-1] == name_zh[-1]
+            if re.search(r"[ぁ-ヿ]", japanese) or same_name_ends:
+                return japanese
+    return None
+
+
 def _resolve_name_info(
     prompt_en: str,
     character_names: Dict[str, CharacterNameRecord],
@@ -404,7 +423,12 @@ def _resolve_name_info(
     name_en = prompt_en
     if prompt_name_en and _normalize_name(prompt_name_en) == normalized:
         name_en = prompt_name_en
-    name_jp = (name_record.name_jp if name_record else None) or prompt_name_jp or name_en
+    name_jp = (
+        (name_record.name_jp if name_record else None)
+        or prompt_name_jp
+        or _japanese_name_from_profile(prompt_text, prompt_name_zh or name_zh)
+        or name_en
+    )
     wiki_title = (name_record.wiki_title if name_record else None) or name_zh
     return {
         "name_en": name_en,
@@ -451,6 +475,7 @@ def build_characters(
 
     image_dirs = _iter_image_dirs(image_dir) if include_images else {}
     character_names = _load_character_map(character_map_path, character_name_overrides_path)
+    reference_choices = load_reference_choices(voice_dir)
     target_set: Optional[Set[str]] = None
     if target_characters:
         target_set = {_normalize_name(name) for name in target_characters if name and name.strip()}
@@ -496,6 +521,7 @@ def build_characters(
             reference_audio=reference_audio,
             ranking_options=options,
             extra_voice_dirs=tuple(voice_matches[1:]),
+            choice=reference_choices.get(character_slug),
         )
         if not selection:
             no_voice = True

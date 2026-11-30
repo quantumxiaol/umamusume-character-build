@@ -5,9 +5,30 @@ identity matches instead of its substring fallback, to avoid mixing characters.
 """
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class ReferenceChoice:
+    path: Path
+    audio_sha256: str
+    text_sha256: str
+
+
+def load_reference_choices(voice_dir: Path) -> dict[str, ReferenceChoice]:
+    root = voice_dir.resolve()
+    manifest = root.parent / f"{root.name}.selections.json"
+    if not manifest.is_file():
+        return {}
+    choices = json.loads(manifest.read_text(encoding="utf-8"))
+    return {
+        slug: ReferenceChoice((root / row["path"]).resolve(), row["audio_sha256"], row["text_sha256"])
+        for slug, row in choices.items()
+    }
 
 
 def name_key(value: str) -> str:
